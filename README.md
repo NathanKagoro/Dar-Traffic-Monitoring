@@ -86,12 +86,12 @@ point list is kept alongside for comparison and as a fallback.
 
 **Phase 1 (Current Implementation)**
 - **Collection**: TomTom Traffic Flow API queries
-- **Storage**: Supabase PostgreSQL (free tier)
+- **Storage**: Neon Postgres (free plan; the database sleeps when idle and wakes on the next connection, it is never paused)
 - **Scheduling**: GitHub Actions (scheduled every 30 minutes; GitHub's scheduler
   is best-effort, so real gaps are longer)
-- **Dependencies**: Minimal (`requests`, `python-dotenv`). The database is
-  reached through Supabase's REST API with `requests`; there is no Postgres
-  driver.
+- **Dependencies**: Minimal (`requests`, `python-dotenv`, `psycopg`). The
+  database is reached directly over Postgres with `psycopg`, using the
+  `DATABASE_URL` connection string.
 
 **Data Pipeline**
 ```
@@ -103,7 +103,7 @@ TomTomCollector (API calls)
     ↓
 DatabaseManager (batch insert)
     ↓
-Supabase PostgreSQL (storage)
+Neon Postgres (storage)
 ```
 
 ## Setup
@@ -111,18 +111,16 @@ Supabase PostgreSQL (storage)
 ### Prerequisites
 
 - GitHub account (public or private repository)
-- Supabase account (free tier)
+- Neon account (free plan)
 - TomTom API key (free tier)
 - Python 3.11+ (for local testing)
 
-### Step 1: Create Supabase Project
+### Step 1: Create a Neon Project
 
-1. Go to [supabase.com](https://supabase.com)
-2. Create a new project (free tier is fine)
-3. Wait for project to be provisioned
-4. Get your credentials:
-   - **Project URL**: `https://[project-id].supabase.co`
-   - **API Key**: Go to Settings → API → Service role key
+1. Go to [console.neon.tech](https://console.neon.tech)
+2. Create a new project (the free plan is fine)
+3. Open **Connect** and copy the connection string
+   (`postgresql://...neon.tech/neondb?sslmode=require`)
 
 ### Step 2: Get TomTom API Key
 
@@ -142,10 +140,9 @@ cd dar-traffic-monitoring
 In your GitHub repository:
 
 1. Go to **Settings** → **Secrets and variables** → **Actions**
-2. Create three secrets:
+2. Create two secrets:
    - `TOMTOM_API_KEY`: Your TomTom API key
-   - `SUPABASE_URL`: Your Supabase project URL
-   - `SUPABASE_KEY`: Your Supabase API key
+   - `DATABASE_URL`: Your Neon connection string
 
 ### Step 5: Initialize Database
 
@@ -159,8 +156,7 @@ pip install -r requirements.txt
 
 # Set environment variables
 export TOMTOM_API_KEY="your_key"
-export SUPABASE_URL="your_url"
-export SUPABASE_KEY="your_key"
+export DATABASE_URL="postgresql://..."
 
 # Initialize database schema
 python main.py init
@@ -172,7 +168,7 @@ python main.py init
 # Run a single collection cycle
 python main.py collect
 
-# Check Supabase: Go to SQL Editor and run:
+# Check Neon: open the SQL Editor in the console and run:
 # SELECT COUNT(*) FROM traffic_snapshots;
 ```
 
@@ -386,8 +382,7 @@ Credentials come from environment variables or a local `.env` file:
 
 ```
 TOMTOM_API_KEY=...
-SUPABASE_URL=https://xxxxx.supabase.co
-SUPABASE_KEY=...
+DATABASE_URL=postgresql://...neon.tech/neondb?sslmode=require
 ```
 
 ## Performance
@@ -399,17 +394,16 @@ SUPABASE_KEY=...
 - Rows/month: ~76,000
 - Storage/month: ~3-4 MB
 
-**Supabase Free Tier Capacity**
-- Storage: 500 MB
-- Estimated lifespan: ~10 years at current rate
-- **Caution:** free-tier Supabase projects are paused after ~7 days of
-  inactivity. When collection stops, the project pauses too and has to be
-  restored from the dashboard before data can flow again.
+**Neon Free Plan Capacity**
+- Storage: 1 GB per project
+- Estimated lifespan: well over 10 years at current rate
+- Idle databases scale to zero after 5 minutes and wake on the next
+  connection, so a collection outage never takes the database down with it.
 
 **API Costs**
 - TomTom free tier: 2,500 requests/day
 - Current usage: **2,496 requests/day, 99.8% of the daily quota**
-- Supabase: Free tier (adequate)
+- Neon: Free plan (adequate)
 
 > **The API budget has no headroom.** 52 points x 48 cycles leaves 4 spare
 > requests per day. Any manual `workflow_dispatch`, any retry (the collector
@@ -538,15 +532,12 @@ Check the **Actions** tab for a banner on **Collect Traffic Data** and click
 [Keeping Collection Alive](#keeping-collection-alive). The keepalive workflow
 exists to stop this recurring.
 
-Also check Supabase: free-tier projects pause after ~7 days of inactivity, so a
-long collection outage usually means the database needs restoring too.
-
 ### No data appearing in database
 
 1. Check GitHub Actions logs: **Actions** → **Collect Traffic Data** → Latest run
 2. Verify secrets are set correctly
 3. Test locally: `python main.py collect`
-4. Check Supabase connection: Run `python main.py init` again
+4. Check the database connection: Run `python main.py init` again
 5. Check the pipeline is alive: `python main.py healthcheck`
 
 ### GitHub Actions fails with "Rate limit"
@@ -556,29 +547,14 @@ TomTom rate limit exceeded. Happens if:
 - API quota exhausted
 - Solution: Check TomTom dashboard; reduce collection frequency if needed
 
-### Supabase connection timeout
+### Database connection timeout
 
-1. Verify project is running (Supabase dashboard)
-2. Check firewall/VPN isn't blocking access
-3. Verify credentials are correct
-
-### "Failed to resolve <project>.supabase.co" / NameResolutionError
-
-DNS has no record for the project host at all. This is not a network glitch and
-retrying will not help - the project itself is gone or suspended:
-
-1. Open https://supabase.com/dashboard/projects
-2. If the project is listed as **paused**, restore it. Free-tier projects pause
-   after about a week of inactivity, so any collection outage eventually takes
-   the database down with it.
-3. If it is **not listed**, it has been deleted. Create a new project, run the
-   schema SQL printed by `python main.py init`, then update the `SUPABASE_URL`
-   and `SUPABASE_KEY` repository secrets.
-
-The `service_role` key lives in **Project Settings -> API** (newer dashboards:
-**Project Settings -> API Keys**, under *Legacy API keys*), behind a *Reveal*
-button. It bypasses row-level security, so treat it as a password: it belongs
-in `.env` or a GitHub secret and nowhere else.
+1. Verify the project exists in the [Neon console](https://console.neon.tech)
+   (project `dar-traffic-monitoring`). The first connection after a quiet spell
+   takes a second or two while the database wakes.
+2. Check firewall/VPN isn't blocking port 5432
+3. Verify the `DATABASE_URL` secret is correct; if the password was reset,
+   copy a fresh connection string from **Connect** in the console
 
 ## Project Structure
 
@@ -624,11 +600,11 @@ dar-traffic-monitoring/
 ## Security
 
 - **API Keys**: Stored as GitHub repository secrets, never in code
-- **Database**: The collector uses the Supabase service-role key, which
-  bypasses row-level security, so the key must stay secret (a repository
-  secret or a local `.env`, never in code)
+- **Database**: The collector uses the Neon connection string, which holds
+  the database password, so it must stay secret (a repository secret or a
+  local `.env`, never in code)
 - **Public Repository**: Safe (no credentials exposed)
-- **Best Practice**: Rotate keys periodically via Supabase/TomTom dashboards
+- **Best Practice**: Rotate keys periodically via the Neon and TomTom dashboards
 
 ## License
 
@@ -638,5 +614,5 @@ MIT
 
 For issues or questions:
 1. Check GitHub Actions logs for detailed errors
-2. Review Supabase dashboard for database status
+2. Review the Neon console for database status
 3. Verify TomTom API key is active and has quota remaining

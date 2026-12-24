@@ -64,8 +64,7 @@ jobs:
       - name: Run diagnostic
         env:
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           CITY: ${{ inputs.city }}
         # Never fail the job: a diagnostic reporting bad news has done its job,
         # and a red run here would be indistinguishable from a broken workflow.

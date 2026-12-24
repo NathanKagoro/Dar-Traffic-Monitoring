@@ -17,9 +17,8 @@ load_dotenv()
 # API Configuration
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY", "your_tomtom_api_key_here")
 
-# Supabase Configuration
-SUPABASE_URL = os.getenv("SUPABASE_URL", "your_supabase_url_here")
-SUPABASE_KEY = os.getenv("SUPABASE_KEY", "your_supabase_key_here")
+# Database: Neon Postgres connection string
+DATABASE_URL = os.getenv("DATABASE_URL", "your_database_url_here")
 
 # Paths
 PROJECT_ROOT = Path(__file__).parent.parent

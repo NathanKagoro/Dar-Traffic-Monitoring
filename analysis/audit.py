@@ -1,7 +1,7 @@
 """
 Data quality audit for collected traffic snapshots.
 
-Pulls the traffic_snapshots table out of Supabase via the REST API and answers
+Pulls the traffic_snapshots table out of the Neon database and answers
 one question: is the data that was collected actually usable?
 
 Three things are checked separately, because they fail in different ways:
@@ -22,84 +22,64 @@ from datetime import datetime, timedelta, timezone
 from statistics import mean, pstdev
 from typing import Dict, List, Optional
 
-import requests
+from psycopg.rows import dict_row
+
+from database.database_manager import open_connection
 
 logger = logging.getLogger(__name__)
 
 # Columns the audit needs. Kept narrow so paging a large table stays cheap.
 SELECT_COLUMNS = (
-    "id,timestamp,point_name,latitude,longitude,"
-    "current_speed,free_flow_speed,congestion_ratio,road_closure,confidence"
+    "id, timestamp, point_name, latitude, longitude, "
+    "current_speed, free_flow_speed, congestion_ratio, road_closure, confidence"
 )
 
-PAGE_SIZE = 1000  # PostgREST caps a single response at 1000 rows by default.
+PAGE_SIZE = 5000
 
 
 # ---------------------------------------------------------------------------
 # Fetching
 # ---------------------------------------------------------------------------
 
-def _headers(key: str) -> Dict[str, str]:
-    return {"apikey": key, "Authorization": f"Bearer {key}"}
-
-
-def count_rows(base_url: str, key: str) -> Optional[int]:
-    """Ask PostgREST for an exact row count without transferring any rows."""
-    headers = dict(_headers(key))
-    headers["Prefer"] = "count=exact"
-    headers["Range"] = "0-0"
+def count_rows(database_url: str) -> Optional[int]:
+    """Exact row count of traffic_snapshots, or None if the table can't be read."""
+    conn = open_connection(database_url)
+    if conn is None:
+        return None
     try:
-        response = requests.get(
-            f"{base_url}/rest/v1/traffic_snapshots?select=id",
-            headers=headers,
-            timeout=30,
-        )
+        with conn:
+            return conn.execute("SELECT count(*) FROM traffic_snapshots").fetchone()[0]
     except Exception as e:
-        logger.error(f"Count request failed: {e}")
+        logger.error(f"Count failed: {e}")
         return None
-
-    if response.status_code not in (200, 206):
-        logger.error(f"Count failed [{response.status_code}]: {response.text[:300]}")
-        return None
-
-    # Content-Range looks like "0-0/144231"; the part after the slash is the total.
-    content_range = response.headers.get("Content-Range", "")
-    if "/" in content_range:
-        total = content_range.rsplit("/", 1)[1]
-        if total.isdigit():
-            return int(total)
-    return None
+    finally:
+        conn.close()
 
 
-def latest_timestamp(base_url: str, key: str) -> Optional[datetime]:
+def latest_timestamp(database_url: str) -> Optional[datetime]:
     """
     Fetch the single newest snapshot timestamp.
 
     Used by the health check, which needs to know whether collection is still
     alive without pulling the whole table.
     """
-    url = (
-        f"{base_url}/rest/v1/traffic_snapshots"
-        "?select=timestamp&order=timestamp.desc&limit=1"
-    )
+    conn = open_connection(database_url)
+    if conn is None:
+        return None
     try:
-        response = requests.get(url, headers=_headers(key), timeout=30)
+        with conn:
+            row = conn.execute(
+                "SELECT timestamp FROM traffic_snapshots ORDER BY timestamp DESC LIMIT 1"
+            ).fetchone()
     except Exception as e:
-        logger.error(f"Latest-timestamp request failed: {e}")
+        logger.error(f"Latest-timestamp query failed: {e}")
         return None
-
-    if response.status_code != 200:
-        logger.error(f"Latest-timestamp failed [{response.status_code}]: "
-                     f"{response.text[:300]}")
-        return None
-
-    payload = response.json()
-    if not payload:
-        return None
-    return _parse_ts(payload[0].get("timestamp"))
+    finally:
+        conn.close()
+    return _parse_ts(row[0]) if row else None
 
 
-def fetch_rows(base_url: str, key: str, since: Optional[datetime] = None) -> List[Dict]:
+def fetch_rows(database_url: str, since: Optional[datetime] = None) -> List[Dict]:
     """
     Page through traffic_snapshots in id order.
 
@@ -108,35 +88,35 @@ def fetch_rows(base_url: str, key: str, since: Optional[datetime] = None) -> Lis
     few seconds.
     """
     rows: List[Dict] = []
-    offset = 0
+    conn = open_connection(database_url)
+    if conn is None:
+        return rows
 
-    query = f"select={SELECT_COLUMNS}&order=id.asc"
+    where, params = "id > %(after)s", {"after": 0}
     if since is not None:
-        query += f"&timestamp=gte.{since.isoformat()}"
+        where += " AND timestamp >= %(since)s"
+        params["since"] = since.isoformat()
 
-    while True:
-        url = f"{base_url}/rest/v1/traffic_snapshots?{query}&limit={PAGE_SIZE}&offset={offset}"
-        try:
-            response = requests.get(url, headers=_headers(key), timeout=60)
-        except Exception as e:
-            logger.error(f"Fetch failed at offset {offset}: {e}")
-            break
-
-        if response.status_code != 200:
-            logger.error(f"Fetch failed [{response.status_code}]: {response.text[:300]}")
-            break
-
-        page = response.json()
-        if not page:
-            break
-
-        rows.extend(page)
-        logger.info(f"Fetched {len(rows)} rows...")
-
-        if len(page) < PAGE_SIZE:
-            break
-        offset += PAGE_SIZE
-
+    try:
+        with conn, conn.cursor(row_factory=dict_row) as cur:
+            while True:
+                cur.execute(
+                    f"SELECT {SELECT_COLUMNS} FROM traffic_snapshots "
+                    f"WHERE {where} ORDER BY id LIMIT {PAGE_SIZE}",
+                    params,
+                )
+                page = cur.fetchall()
+                if not page:
+                    break
+                rows.extend(page)
+                logger.info(f"Fetched {len(rows)} rows...")
+                if len(page) < PAGE_SIZE:
+                    break
+                params["after"] = page[-1]["id"]
+    except Exception as e:
+        logger.error(f"Fetch failed after {len(rows)} rows: {e}")
+    finally:
+        conn.close()
     return rows
 
 
@@ -676,20 +656,17 @@ def verdict_lines(report: Dict) -> List[str]:
 # ---------------------------------------------------------------------------
 
 def run_audit(
-    supabase_url: str,
-    supabase_key: str,
+    database_url: str,
     expected_points: Optional[List[str]] = None,
     days: Optional[int] = None,
     interval_minutes: int = 30,
     local_offset_hours: int = 3,
 ) -> Optional[Dict]:
     """Fetch snapshots and audit them. Returns the findings dict, or None on failure."""
-    base_url = supabase_url.rstrip("/")
-
-    total = count_rows(base_url, supabase_key)
+    total = count_rows(database_url)
     if total is None:
         logger.error("Could not read traffic_snapshots. Check the credentials, and "
-                     "check the Supabase project is not paused.")
+                     "check DATABASE_URL points at the Neon project.")
         return None
 
     logger.info(f"Table holds {total:,} rows")
@@ -701,7 +678,7 @@ def run_audit(
         since = datetime.now(timezone.utc) - timedelta(days=days)
         logger.info(f"Restricting audit to snapshots since {since:%Y-%m-%d}")
 
-    rows = fetch_rows(base_url, supabase_key, since=since)
+    rows = fetch_rows(database_url, since=since)
     if not rows:
         logger.error("Fetched no rows")
         return {"row_count": 0}

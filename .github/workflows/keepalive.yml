@@ -13,7 +13,7 @@ name: Keepalive
 #      timer, so the collector never reaches the cut-off.
 #   2. Re-enables the collection workflow through the Actions API, so the
 #      pipeline heals itself if it ever does get disabled.
-#   3. Checks that fresh rows are actually landing in Supabase, and fails the
+#   3. Checks that fresh rows are actually landing in the database, and fails the
 #      job if not, so a dead pipeline sends a notification instead of silence.
 
 on:
@@ -80,8 +80,7 @@ jobs:
 
       - name: Verify data is still arriving
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         # Fails the job (and notifies) if nothing has landed in 12 hours.
         # The threshold was 6 hours, but GitHub's scheduler is best-effort and
         # routinely leaves gaps longer than that between collection runs, so

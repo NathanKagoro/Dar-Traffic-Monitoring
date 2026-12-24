@@ -11,8 +11,7 @@ from pathlib import Path
 
 from config.settings import (
     TOMTOM_API_KEY,
-    SUPABASE_URL,
-    SUPABASE_KEY,
+    DATABASE_URL,
     MONITORED_POINTS_FILE,
     CITY,
     CITIES_DIR,
@@ -44,8 +43,7 @@ def validate_config() -> bool:
     """
     required_keys = {
         'TOMTOM_API_KEY': TOMTOM_API_KEY,
-        'SUPABASE_URL': SUPABASE_URL,
-        'SUPABASE_KEY': SUPABASE_KEY,
+        'DATABASE_URL': DATABASE_URL,
     }
     
     for key_name, key_value in required_keys.items():
@@ -71,7 +69,7 @@ def init() -> bool:
     if not validate_config():
         return False
     
-    success = init_database(SUPABASE_URL, SUPABASE_KEY)
+    success = init_database(DATABASE_URL)
     
     if success:
         logger.info("Database initialization complete")
@@ -113,7 +111,7 @@ def collect() -> bool:
         
         # Connect to database
         logger.info("Connecting to database...")
-        db = DatabaseManager(SUPABASE_URL, SUPABASE_KEY)
+        db = DatabaseManager(DATABASE_URL)
         
         if not db.connect():
             logger.error("Failed to connect to database")
@@ -154,11 +152,8 @@ def audit(days: int = None, out_path: str = None, city: str = None,
     Returns:
         bool: True if the audit ran (not a judgement on the data itself)
     """
-    if not SUPABASE_URL or 'your_' in SUPABASE_URL:
-        logger.error("SUPABASE_URL is not set. Put it in a .env file or export it.")
-        return False
-    if not SUPABASE_KEY or 'your_' in SUPABASE_KEY:
-        logger.error("SUPABASE_KEY is not set. Put it in a .env file or export it.")
+    if not DATABASE_URL or 'your_' in DATABASE_URL:
+        logger.error("DATABASE_URL is not set. Put it in a .env file or export it.")
         return False
 
     # The point list is the yardstick for "should have reported". Which list is
@@ -180,8 +175,7 @@ def audit(days: int = None, out_path: str = None, city: str = None,
         logger.warning(f"Could not load monitored points, auditing without them: {e}")
 
     report = run_audit(
-        SUPABASE_URL,
-        SUPABASE_KEY,
+        DATABASE_URL,
         expected_points=expected_points,
         days=days,
         interval_minutes=COLLECTION_INTERVAL_MINUTES,
@@ -314,18 +308,15 @@ def healthcheck(max_age_hours: int = 6) -> bool:
     Returns:
         bool: True if data is fresh
     """
-    if not SUPABASE_URL or 'your_' in SUPABASE_URL:
-        logger.error("SUPABASE_URL is not set")
-        return False
-    if not SUPABASE_KEY or 'your_' in SUPABASE_KEY:
-        logger.error("SUPABASE_KEY is not set")
+    if not DATABASE_URL or 'your_' in DATABASE_URL:
+        logger.error("DATABASE_URL is not set")
         return False
 
-    latest = latest_timestamp(SUPABASE_URL.rstrip('/'), SUPABASE_KEY)
+    latest = latest_timestamp(DATABASE_URL)
 
     if latest is None:
         logger.error("No snapshots found, or the table could not be read. "
-                     "Check credentials and that the Supabase project is not paused.")
+                     "Check DATABASE_URL and that the Neon project exists.")
         return False
 
     age_hours = (datetime.now(timezone.utc) - latest).total_seconds() / 3600.0

@@ -1,11 +1,12 @@
 """
-Database schema initialization helper.
+Database schema initialization.
 
-The table must be created manually in Supabase SQL Editor (one-time setup).
-This module provides the SQL and verifies the table exists via REST API.
+Creates the traffic_snapshots table and its indexes if they are missing.
+Safe to run more than once.
 """
 import logging
-import requests
+
+from database.database_manager import open_connection
 
 logger = logging.getLogger(__name__)
 
@@ -29,47 +30,24 @@ CREATE INDEX IF NOT EXISTS idx_traffic_point_name ON traffic_snapshots(point_nam
 """
 
 
-# Validate table availability and print one-time SQL only when setup is missing.
-def init_database(supabase_url: str, supabase_key: str) -> bool:
+def init_database(database_url: str) -> bool:
     """
-    Verify the traffic_snapshots table exists via Supabase REST API.
-    If it doesn't exist, print the SQL needed to create it.
-
-    Args:
-        supabase_url: Supabase project URL (https://xxxxx.supabase.co)
-        supabase_key: Supabase service_role key
+    Create the traffic_snapshots table if needed and confirm it can be read.
 
     Returns:
-        bool: True if table exists and is reachable
+        bool: True if the table exists and is reachable
     """
-    base_url = supabase_url.rstrip("/")
-    headers = {
-        "apikey": supabase_key,
-        "Authorization": f"Bearer {supabase_key}",
-    }
-
+    conn = open_connection(database_url)
+    if conn is None:
+        return False
     try:
-        url = f"{base_url}/rest/v1/traffic_snapshots?limit=1"
-        response = requests.get(url, headers=headers, timeout=10)
-
-        # 200 confirms REST access and that table permissions are correct.
-        if response.status_code == 200:
-            logger.info("traffic_snapshots table exists and is accessible")
-            return True
-
-        # 404 typically means schema/table does not exist yet for this project.
-        if response.status_code == 404:
-            logger.error(
-                "Table 'traffic_snapshots' does not exist in Supabase.\n"
-                "Please run the following SQL in your Supabase SQL Editor "
-                "(https://app.supabase.com → SQL Editor):\n\n"
-                + CREATE_TABLE_SQL
-            )
-            return False
-
-        logger.error(f"Unexpected response [{response.status_code}]: {response.text}")
-        return False
-
+        with conn:
+            conn.execute(CREATE_TABLE_SQL)
+            conn.execute("SELECT 1 FROM traffic_snapshots LIMIT 1")
+        logger.info("traffic_snapshots table exists and is accessible")
+        return True
     except Exception as e:
-        logger.error(f"Failed to reach Supabase API: {e}")
+        logger.error(f"Failed to set up traffic_snapshots: {e}")
         return False
+    finally:
+        conn.close()

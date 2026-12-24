@@ -42,8 +42,7 @@ jobs:
       - name: Run traffic collection
         env:
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           # Selects config/cities/<CITY>.json. Unset resolves to DEFAULT_CITY
           # in config/city_specs.py; override repo-wide with an Actions
           # variable named CITY (Settings -> Secrets and variables -> Actions

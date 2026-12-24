@@ -79,13 +79,12 @@ across the city and verified before it is written.
 You can create this stack quickly with free accounts:
 
 - TomTom API key from developer.tomtom.com
-- Supabase project URL and service role key from supabase.com
+- Neon Postgres connection string from console.neon.tech
 
 Set environment variables:
 
 - TOMTOM_API_KEY
-- SUPABASE_URL
-- SUPABASE_KEY
+- DATABASE_URL
 
 Important:
 

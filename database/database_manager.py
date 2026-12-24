@@ -1,78 +1,74 @@
 """
 Database manager for traffic snapshots.
-Uses Supabase REST API (HTTPS) instead of direct PostgreSQL connection.
-This avoids firewall/port issues with GitHub Actions runners.
+Connects straight to the Neon Postgres database with psycopg, using the
+DATABASE_URL connection string (kept in a GitHub Actions secret).
 """
 import logging
-import requests
-from typing import List, Dict
+from typing import Dict, List, Optional
+
+import psycopg
 
 logger = logging.getLogger(__name__)
 
+INSERT_SQL = """
+INSERT INTO traffic_snapshots
+    (timestamp, point_name, latitude, longitude, current_speed,
+     free_flow_speed, congestion_ratio, road_closure, confidence)
+VALUES (%(timestamp)s, %(point_name)s, %(latitude)s, %(longitude)s, %(current_speed)s,
+        %(free_flow_speed)s, %(congestion_ratio)s, %(road_closure)s, %(confidence)s)
+"""
+
+
+def open_connection(database_url: str, timeout: int = 30) -> Optional[psycopg.Connection]:
+    """Open a connection, or return None and log why it failed.
+
+    Neon suspends an idle database after a few minutes and wakes it on the next
+    connection, so the generous timeout covers that first wake-up.
+    """
+    try:
+        return psycopg.connect(database_url, connect_timeout=timeout)
+    except Exception as e:
+        logger.error(f"Failed to connect to the database: {e}")
+        return None
+
 
 class DatabaseManager:
-    """Manages insert and query operations via Supabase REST API."""
+    """Manages insert operations against the Neon database."""
 
-    # Prepare auth headers once so every request uses consistent credentials.
-    def __init__(self, supabase_url: str, supabase_key: str):
+    def __init__(self, database_url: str):
         """
-        Initialize database manager.
-
         Args:
-            supabase_url: Supabase project URL (https://xxxxx.supabase.co)
-            supabase_key: Supabase service_role key
+            database_url: Postgres connection string (postgresql://...neon.tech/neondb?sslmode=require)
         """
-        # Normalise URL: strip trailing slash
-        self.base_url = supabase_url.rstrip("/")
-        self.supabase_key = supabase_key
-        self.headers = {
-            "apikey": supabase_key,
-            "Authorization": f"Bearer {supabase_key}",
-            "Content-Type": "application/json",
-            "Prefer": "return=minimal",
-        }
+        self.database_url = database_url
+        self.conn: Optional[psycopg.Connection] = None
 
-    # Sanity check that the REST endpoint is reachable before write operations.
     def connect(self) -> bool:
-        """
-        Verify Supabase REST API is reachable by making a lightweight HEAD request.
-
-        Returns:
-            bool: True if reachable, False otherwise
-        """
-        try:
-            url = f"{self.base_url}/rest/v1/traffic_snapshots?limit=1"
-            response = requests.get(url, headers=self.headers, timeout=10)
-            # 200 means table exists, 404 means table missing; both mean API is reachable
-            if response.status_code in (200, 404):
-                logger.info("Supabase REST API reachable")
-                return True
-            logger.error(f"Unexpected status {response.status_code}: {response.text}")
+        """Open the connection. Returns True when the database answered."""
+        self.conn = open_connection(self.database_url)
+        if self.conn is None:
             return False
-        except Exception as e:
-            logger.error(f"Failed to reach Supabase API: {e}")
-            return False
+        logger.info("Database reachable")
+        return True
 
-    # REST transport is stateless, so there is no live connection to tear down.
     def close(self):
-        """No-op: REST API has no persistent connection to close."""
-        pass
+        """Close the connection if one is open."""
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
 
-    # Batch insert snapshots in one request to reduce overhead and partial failures.
     def bulk_insert(self, snapshots: List[Dict]) -> int:
         """
-        Insert multiple traffic snapshots via Supabase REST API.
-
-        Args:
-            snapshots: List of snapshot dictionaries
+        Insert multiple traffic snapshots in one transaction.
 
         Returns:
-            int: Number of snapshots sent (REST API returns no row count in minimal mode)
+            int: Number of snapshots inserted (0 if the whole batch failed)
         """
         if not snapshots:
             return 0
+        if self.conn is None and not self.connect():
+            return 0
 
-        # Normalise each snapshot to match column names
         rows = [
             {
                 "timestamp": s.get("timestamp"),
@@ -89,17 +85,11 @@ class DatabaseManager:
         ]
 
         try:
-            url = f"{self.base_url}/rest/v1/traffic_snapshots"
-            response = requests.post(url, headers=self.headers, json=rows, timeout=30)
-
-            if response.status_code in (200, 201):
-                logger.info(f"Inserted {len(rows)} snapshots via REST API")
-                return len(rows)
-            else:
-                logger.error(f"Insert failed [{response.status_code}]: {response.text}")
-                return 0
-
+            with self.conn.transaction():
+                with self.conn.cursor() as cur:
+                    cur.executemany(INSERT_SQL, rows)
+            logger.info(f"Inserted {len(rows)} snapshots")
+            return len(rows)
         except Exception as e:
             logger.error(f"Failed to bulk insert snapshots: {e}")
             return 0
-
